@@ -1,138 +1,137 @@
+import argparse
+import json
 from pathlib import Path
-import zipfile, re
+
 import pandas as pd
 import requests
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-RAW = SCRIPT_DIR.parent / "data"
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+RAW = BASE_DIR / "data"
 PROC = RAW / "processed"
 GBFS = "https://tor.publicbikesystem.net/ube/gbfs/v1/en/station_information"
+TRIP_COLUMNS = {"start_time", "end_time", "start_station_id", "end_station_id"}
+OD_KEYS = ["weekday", "hour", "start_station_id", "end_station_id"]
+
 
 def fetch_stations():
-    """
-    Getting all the station info via api if the sattions.csv doesn't exist
-    """
-    RAW.mkdir(parents=True, exist_ok=True)
-    r = requests.get(GBFS, timeout=30); r.raise_for_status()
-    x = pd.DataFrame(r.json()["data"]["stations"])
-    x = x.rename(columns={"station_id":"station_id"})
-    x["station_id"] = x.station_id.astype(str)
-    x.to_csv(RAW / "stations.csv", index=False)
-    return x
+    response = requests.get(GBFS, timeout=30)
+    response.raise_for_status()
+    stations = pd.DataFrame(response.json()["data"]["stations"])
+    stations.to_csv(RAW / "stations.csv", index=False)
+    return stations
 
-def safe_read_csv(filepath_or_buffer, **kwargs):
-    """
-    Attempts to read a CSV with UTF-8 first, falling back to Latin-1 on decode failure.
-    """
-    try:
-        return pd.read_csv(filepath_or_buffer, **kwargs)
-    except UnicodeDecodeError:
-        if isinstance(filepath_or_buffer, Path):
-            return pd.read_csv(filepath_or_buffer, encoding="latin-1", **kwargs)
-        elif hasattr(filepath_or_buffer, "seek"):
-            filepath_or_buffer.seek(0)
-            return pd.read_csv(filepath_or_buffer, encoding="latin-1", **kwargs)
-        raise
 
-def load_trips():
-    """
-    Finds and loops through all the bikeshare CSV files stored inside the data folder. It 
-    strips out extra space or capitalization variants from headers before loading it.
-    """
+def read_trip_file(path, start, end, encoding):
     frames = []
-    for p in RAW.rglob("*"):
-        if p.suffix.lower() == ".csv":
-            if p.name == "stations.csv":
+    with pd.read_csv(
+        path, low_memory=False, chunksize=250_000, encoding=encoding,
+        usecols=lambda name: name.strip().lower() in TRIP_COLUMNS,
+    ) as reader:
+        for frame in reader:
+            frame.columns = frame.columns.str.strip().str.lower()
+            if not TRIP_COLUMNS.issubset(frame.columns):
+                raise ValueError(f"{path} is missing {sorted(TRIP_COLUMNS - set(frame.columns))}")
+            frame["start_time"] = pd.to_datetime(frame.start_time, format="mixed", errors="coerce")
+            if start is not None:
+                frame = frame.loc[(frame.start_time >= start) & (frame.start_time < end)].copy()
+            if frame.empty:
                 continue
-            frames.append(safe_read_csv(p, low_memory=False))
-                            
-    if not frames: 
-        raise FileNotFoundError(f"Put downloaded Toronto ridership CSVfiles in: {RAW}")
-        
-    df = pd.concat(frames, ignore_index=True)
-    df.columns = df.columns.str.strip().str.lower()
-    
-    needed = {"start_time", "start_station_id", "end_time","end_station_id"}
-    if not needed.issubset(df.columns):
-        raise ValueError(f"Could not identify {needed}. Dataset columns: {list(df.columns)}")
-        
-    df["start_time"] = pd.to_datetime(df.start_time, errors="coerce")
-    df["end_time"] = pd.to_datetime(df.end_time, errors="coerce")
-    for c in ["start_station_id", "end_station_id"]: 
-        df[c] = df[c].astype(str).str.replace(r"\.0$", "", regex=True).astype("string")
-
-    return df.dropna(subset=["start_time", "start_station_id","end_time","end_station_id"])
+            frame["end_time"] = pd.to_datetime(frame.end_time, format="mixed", errors="coerce")
+            for name in ("start_station_id", "end_station_id"):
+                frame[name] = frame[name].astype("string").str.strip().str.replace(r"\.0$", "", regex=True)
+            frame = frame.dropna(subset=sorted(TRIP_COLUMNS))
+            duration = (frame.end_time - frame.start_time).dt.total_seconds() / 3600
+            frames.append(frame.assign(duration_hours=duration).loc[duration > 0])
+    return frames
 
 
-def prepare(start="2025-07-01", end="2025-10-01", n_stations=50):
-    """
-    This method cuts down and processes the dataset into cleaned data. It filters trips down to 
-    a specific date range, isolates the top N busiest stations to manage state space bounds, 
-    extracts hourly/weekday timestamps and groups historical rides to compute the average 
-    customer request rates per hour.
-    Also sets the capacity of all stations at 25 if not given in the stations.csv and if a station
-    id can't be found, it makes it equal to the start/dest station so we assume the user brought it back.
-    The reason for this was because I've seen data that had unkown station_id's and google said toronto
-    bikeshare does that for this reason. Lowkey buns.
-    """
-    PROC.mkdir(parents=True, exist_ok=True)
-    
-    if not (RAW / "stations.csv").exists(): 
-        fetch_stations()
-    st_registry = safe_read_csv(RAW / "stations.csv")
-    valid_ids = set(st_registry["station_id"].astype(str).tolist())
-    
-    trips = load_trips()
-    trips["start_station_id"] = trips.start_station_id.astype(str)
-    trips["end_station_id"] = trips.end_station_id.astype(str)
+def load_trips(start=None, end=None, trip_archive=None):
+    paths = [trip_archive] if trip_archive else [
+        path for path in sorted(RAW.rglob("*.csv"))
+        if path.name != "stations.csv" and PROC not in path.parents
+    ]
+    if not paths:
+        raise FileNotFoundError(f"Extract the Toronto ridership CSV files into {RAW}")
+    frames = []
+    for path in paths:
+        try:
+            frames.extend(read_trip_file(path, start, end, "utf-8"))
+        except UnicodeDecodeError:
+            frames.extend(read_trip_file(path, start, end, "latin-1"))
+    if not frames:
+        raise ValueError("The input contains no trips in the requested date window")
+    return pd.concat(frames, ignore_index=True)
 
-    #Checking valid station id's sometimes they use placeholders that dont exist when the user brings back the bike
-    #to the same location
-    start_unknown = ~trips["start_station_id"].isin(valid_ids)
-    trips.loc[start_unknown, "start_station_id"] = trips.loc[start_unknown, "end_station_id"]
-    
-    end_unknown = ~trips["end_station_id"].isin(valid_ids)
-    trips.loc[end_unknown, "end_station_id"] = trips.loc[end_unknown, "start_station_id"]
-    
-    trips = trips[trips["start_station_id"].isin(valid_ids) & trips["end_station_id"].isin(valid_ids)].copy()
-    
-    trips = trips[(trips.start_time >= start) & (trips.start_time < end)].copy()
-    if trips.empty:
-        dates = load_trips().start_time.agg(["min", "max"])
-        raise ValueError(f"No trips in requested window {start} to {end}. Available data bounds: {dates['min']} to {dates['max']}.")
-        
-    counts = trips.start_station_id.value_counts().add(trips.end_station_id.value_counts(), fill_value=0)
-    ids = counts.nlargest(n_stations).index.astype(str).tolist()
-    trips = trips[trips.start_station_id.isin(ids) & trips.end_station_id.isin(ids)].copy()
-    
-    st = st_registry.copy()
-    st["station_id"] = st.station_id.astype(str)
-    st = st[st.station_id.isin(ids)].set_index("station_id").reindex(ids).reset_index()
-    
-    if st[["lat", "lon"]].isna().any().any(): 
-        missing_coords = st[st["lat"].isna() | st["lon"].isna()]
-        print(missing_coords[["station_id", "name"]])
-        raise ValueError("Missing coordinates for selected stations.")
-        
-    if "capacity" not in st: 
-        st["capacity"] = 25
-    st["capacity"] = pd.to_numeric(st.capacity, errors="coerce").fillna(25).clip(lower=5)
-    
-    trips["hour"] = trips.start_time.dt.hour
+
+def prepare(start="2025-07-01", end="2025-10-01", n_stations=50,
+            train_end="2025-08-16", validation_end="2025-09-01",
+            trip_archive=None, output_dir=PROC):
+    start, train_end, validation_end, end = map(pd.Timestamp, (start, train_end, validation_end, end))
+    if not start < train_end < validation_end < end or n_stations < 2:
+        raise ValueError("Use ordered start/train-end/validation-end/end dates and at least two stations")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    if (RAW / "stations.csv").exists():
+        registry = pd.read_csv(RAW / "stations.csv", dtype={"station_id": str})
+    else:
+        registry = fetch_stations()
+        registry["station_id"] = registry.station_id.astype(str)
+    known_ids = set(registry.station_id)
+    trips = load_trips(start, end, trip_archive)
+    trips = trips.loc[trips.start_station_id.isin(known_ids) & trips.end_station_id.isin(known_ids)].copy()
+
+    training = trips.loc[(trips.start_time < train_end) & (trips.end_time < train_end)]
+    counts = training.start_station_id.value_counts().add(training.end_station_id.value_counts(), fill_value=0)
+    ids = counts.sort_index().nlargest(n_stations).index.tolist()
+    if len(ids) < 2:
+        raise ValueError("The training period has fewer than two registered stations")
+
+    stations = registry.set_index("station_id").loc[ids].reset_index()
+    if stations[["lat", "lon"]].isna().any().any():
+        raise ValueError("Coordinates are missing for a selected station")
+    stations["capacity"] = pd.to_numeric(stations.get("capacity", 25), errors="coerce")
+    stations["capacity"] = stations.capacity.fillna(25).clip(lower=5).astype(int)
+
+    trips = trips.loc[trips.start_station_id.isin(ids) & trips.end_station_id.isin(ids)].copy()
     trips["weekday"] = trips.start_time.dt.dayofweek
-    trips.to_parquet(PROC / "trips.parquet", index=False)
-    st.to_csv(PROC / "stations.csv", index=False)
-    
-    od = trips.groupby(["weekday", "hour", "start_station_id", "end_station_id"]).size().rename("count").reset_index()
-    #days = trips.assign(day=trips.assign(day=trips.start_time.dt.date).drop_duplicates("day").groupby(trips.assign(day=trips.start_time.dt.date).drop_duplicates("day").start_time.dt.dayofweek).size())
-    # Count unique dates for each weekday
-    unique_dates = trips["start_time"].dt.normalize().drop_duplicates()
-    days = unique_dates.dt.dayofweek.value_counts().sort_index()
-    od["count"] = od.apply(lambda r: r["count"] / max(int(days.get(int(r["weekday"]), 1)), 1), axis=1)
-    od.to_parquet(PROC / "od_demand.parquet", index=False)
-    
-    print(f"Prepared {len(trips):,} trips, {len(st)} stations. With dates from: {trips.start_time.min()} to {trips.start_time.max()}")
-    return trips, st, od
+    trips["hour"] = trips.start_time.dt.hour
+    training = trips.loc[(trips.start_time < train_end) & (trips.end_time < train_end)]
+    validation = trips.loc[(trips.start_time >= train_end) & (trips.start_time < validation_end)]
+    test = trips.loc[trips.start_time >= validation_end]
+    if training.empty or validation.empty or test.empty:
+        raise ValueError("Training, validation and test splits must each contain trips among the selected stations")
 
-if __name__ == "__main__": 
-    prepare()
+    days = pd.date_range(start, train_end, inclusive="left").dayofweek.value_counts()
+    od = (training.groupby(OD_KEYS).duration_hours
+          .agg(count="size", duration_hours=list).reset_index())
+    od["count"] = od["count"] / od.weekday.map(days)
+
+    arrivals = (
+        training.assign(weekday=training.end_time.dt.dayofweek, hour=training.end_time.dt.hour)
+        .groupby(["weekday", "hour", "end_station_id"]).size().rename("count").reset_index()
+    )
+    arrivals["count"] = arrivals["count"] / arrivals.weekday.map(days)
+    arrivals.to_parquet(output_dir / "arrival_rates.parquet", index=False)
+    od.to_parquet(output_dir / "od_demand.parquet", index=False)
+    trips.sort_values("start_time").to_parquet(output_dir / "trips.parquet", index=False)
+    stations.to_csv(output_dir / "stations.csv", index=False)
+    split = {name: value.date().isoformat() for name, value in (
+        ("start", start), ("train_end", train_end), ("validation_end", validation_end), ("end", end)
+    )}
+    (output_dir / "split.json").write_text(json.dumps(split, indent=2) + "\n")
+    print(f"Prepared {len(stations)} stations: {len(training):,} training, "
+          f"{len(validation):,} validation, {len(test):,} test trips")
+    return trips, stations, od
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Fit demand profiles on training dates and prepare held-out replays.")
+    parser.add_argument("--start", default="2025-07-01")
+    parser.add_argument("--train-end", default="2025-08-16")
+    parser.add_argument("--validation-end", default="2025-09-01")
+    parser.add_argument("--end", default="2025-10-01")
+    parser.add_argument("--n-stations", type=int, default=50)
+    parser.add_argument("--trip-archive", type=Path, help="Input CSV or a ZIP containing one CSV")
+    parser.add_argument("--output-dir", type=Path, default=PROC)
+    prepare(**vars(parser.parse_args()))

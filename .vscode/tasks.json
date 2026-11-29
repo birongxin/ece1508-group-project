@@ -1,0 +1,58 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Bike Share: Prepare data",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": ["src/data.py"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Bike Share: Prepare 2026 proposal data",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": [
+        "src/data.py", "--trip-archive", "datasets/2026/bikeshare-ridership-2026.zip",
+        "--output-dir", "datasets/2026/processed", "--start", "2026-07-01",
+        "--train-end", "2026-08-16", "--validation-end", "2026-09-01", "--end", "2026-10-01"
+      ],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Bike Share: Run 2026 proposal experiments",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": ["src/run_proposal.py", "--reuse-checkpoints"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Bike Share: Verify environment",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": ["-m", "unittest", "discover", "-s", "tests", "-v"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "Bike Share: Replay validation baselines",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": ["src/test_ppo.py", "--split", "validation"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "Bike Share: Run PPO ablations",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": ["src/run_experiments.py", "--steps", "32768"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    }
+  ]
+}

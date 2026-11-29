@@ -1,67 +1,84 @@
+import argparse
 from pathlib import Path
+
 import pandas as pd
 from stable_baselines3 import PPO
-from env import BikeShareEnv
-from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
-BASE_DIR = Path(__file__).resolve().parent.parent
-MODEL_DIR = BASE_DIR / "models"
-stations = pd.read_csv(BASE_DIR / "data/processed/stations.csv")
-od = pd.read_parquet(BASE_DIR / "data/processed/od_demand.parquet")
+import torch
 
-env = BikeShareEnv(stations=stations, od=od)
-model = PPO.load(str(BASE_DIR / "models/bike_ppo"),env=env)
-
-# def make_env():
-#     return BikeShareEnv(
-#         stations=stations,
-#         od=od,
-#         truck_capacity=30,
-#         episode_hours=24,
-#         seed=1508
-#     )
-
-# env = DummyVecEnv([make_env])
-
-# # Load training normalization statistics
-# env = VecNormalize.load(
-#     str(MODEL_DIR / "vecnormalize.pkl"),
-#     env
-# )
-# env.training = False
-# env.norm_reward = False
-# model = PPO.load(
-#     str(MODEL_DIR / "bike_ppo"),
-#     env=env
-# )
-
-def test_policy(policy, seed=2025):
-    env = BikeShareEnv(stations=stations, od=od)
-    obs, info = env.reset(seed=seed)
-    env.action_space.seed(seed)
-    total_reward = 0
-    done = False
-    while not done:
-        if policy == "PPO":
-            action, _ = model.predict(obs, deterministic=False)
-        elif policy == "Random":
-            action = env.action_space.sample()
-
-        obs, reward, terminated, truncated, info = env.step(action)
-        total_reward += reward
-        done = terminated or truncated
-
-    completed = env.total_completed_trips
-    unmet = env.total_unmet_requests
-
-    print(f"\n--- {policy} ---")
-    print(f"Total Reward: {total_reward}")
-    print(f"Completed Trips: {completed}")
-    print(f"Unmet Requests: {unmet}")
-    print(f"Service Rate: {completed / (completed + unmet):.2%}")
-    print(f"Distance: {env.total_distance_driven} km")
-
-    env.close()
+from experiment import BASE_DIR, ProjectData, Variant, VARIANTS, evaluate_episode, summarize
+from policies import FixedRoute, candidate_random_action, fixed_route, greedy_action, wait_action
 
 
-test_policy("PPO")
-test_policy("Random")
+def evaluate(data, split, inventories, policy, variant, label, seed=None, wrapped=False,
+             scenarios=None, truck_capacity=30):
+    env = data.make_env(variant, wrapped=wrapped, truck_capacity=truck_capacity)
+    if scenarios is None:
+        scenarios = list(data.replay(split))
+    try:
+        return [
+            {"split": split, "policy": label, "train_seed": seed,
+             **evaluate_episode(env, policy, scenario, inventory)}
+            for inventory in inventories for scenario in scenarios
+        ]
+    finally:
+        env.close()
+
+
+def baselines(data, split, inventories, scenarios, *, fixed_clock=False,
+              names=None, truck_capacity=30):
+    variant = Variant(tick_minutes=15) if fixed_clock else Variant()
+    suffix = " (fixed clock)" if fixed_clock else ""
+    policies = {
+        "No-op": lambda env, obs, rng: wait_action(env),
+        "Random": lambda env, obs, rng: env.action_space.sample(),
+        "Greedy": lambda env, obs, rng: greedy_action(env),
+        "Candidate Random": lambda env, obs, rng: candidate_random_action(env, rng),
+    }
+    if names is None or "Fixed Route" in names:
+        fleet = data.make_env(variant, wrapped=False, truck_capacity=truck_capacity)
+        try:
+            policies["Fixed Route"] = FixedRoute(fixed_route(fleet.distances_km))
+        finally:
+            fleet.close()
+    return [
+        row for label in (names or tuple(policies))
+        for row in evaluate(data, split, inventories, policies[label], variant, label + suffix,
+                            scenarios=scenarios, truck_capacity=truck_capacity)
+    ]
+
+
+def evaluate_model(data, split, inventories, scenarios, model, variant, seed=None, *, truck_capacity=30):
+    return evaluate(
+        data, split, inventories, lambda env, obs, rng: model.predict(obs, deterministic=True)[0],
+        VARIANTS[variant], f"PPO {variant}", seed=seed, wrapped=True, scenarios=scenarios,
+        truck_capacity=truck_capacity,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Evaluate baselines and an optional PPO checkpoint on paired replays.")
+    parser.add_argument("--split", choices=("validation", "test"), default="test")
+    parser.add_argument("--inventory", choices=("standard", "imbalanced", "both"), default="both")
+    parser.add_argument("--model", type=Path)
+    parser.add_argument("--variant", choices=VARIANTS, default="candidate")
+    parser.add_argument("--output", type=Path, default=BASE_DIR / "results" / "evaluation.csv")
+    args = parser.parse_args()
+    torch.set_num_threads(1)
+    data = ProjectData()
+    inventories = ("standard", "imbalanced") if args.inventory == "both" else (args.inventory,)
+    scenarios = list(data.replay(args.split))
+    rows = baselines(data, args.split, inventories, scenarios)
+    if args.model:
+        if VARIANTS[args.variant].tick_minutes:
+            rows += baselines(data, args.split, inventories, scenarios, fixed_clock=True)
+        model = PPO.load(args.model, device="cpu")
+        rows += evaluate_model(data, args.split, inventories, scenarios, model, args.variant)
+    results = pd.DataFrame(rows)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    results.to_csv(args.output, index=False)
+    print(summarize(results).round(2).to_string(index=False))
+    print(f"Saved {args.output}")
+
+
+if __name__ == "__main__":
+    main()
