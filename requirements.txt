@@ -3,3 +3,5 @@ numpy>=1.26
 pandas>=2.1
 pyarrow>=15.0
 requests>=2.31
+stable-baselines3==2.7.1
+tensorboard>=2.15,<3

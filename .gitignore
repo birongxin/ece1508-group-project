@@ -218,3 +218,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local trip inputs, processed data and experiment outputs
+/data/*.csv
+!/data/stations.csv
+/data/*.zip
+/data/processed/
+/logs/
+/models/
+/results/
+
+/datasets/
