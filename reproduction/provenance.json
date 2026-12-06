@@ -1,0 +1,19 @@
+{
+  "source_repository": "https://github.com/birongxin/ece1508-group-project",
+  "source_commit": "c2a68aa11e23c3a151eead4a929cef4865606525",
+  "python": "3.12.16",
+  "runtime": {
+    "torch": "2.9.1+cpu",
+    "numpy": "2.3.5",
+    "pandas": "2.2.3",
+    "gymnasium": "1.2.3",
+    "stable-baselines3": "2.7.1",
+    "pyarrow": "26.0.1",
+    "requests": "2.34.2",
+    "tensorboard": "2.22.0",
+    "cloudpickle": "3.1.3"
+  },
+  "dataset_archive_url": "https://opendata.toronto.ca/toronto.parking.authority/bike-share-toronto-ridership-data/bikeshare-ridership-2026.zip",
+  "dataset_archive_sha256": "95f9ca97f8859378ba582819785d1274e45a19c67c9bc56ef705178f6d119a75",
+  "generation": "Reference checkpoints and CSV files regenerated from the pinned source and data. Independent teammate evaluation is pending."
+}

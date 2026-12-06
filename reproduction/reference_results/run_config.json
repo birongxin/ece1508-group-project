@@ -1,0 +1,32 @@
+{
+  "data_split": {
+    "start": "2026-07-01",
+    "train_end": "2026-08-16",
+    "validation_end": "2026-09-01",
+    "end": "2026-10-01"
+  },
+  "training_seeds": [
+    1508,
+    1509,
+    1510
+  ],
+  "steps_per_model": 32768,
+  "selected_variant": "candidate",
+  "selection_metric": "mean unmet on validation, then mean kilometers",
+  "initial_truck_load": 7,
+  "inventory_modes": [
+    "standard",
+    "imbalanced"
+  ],
+  "truck_capacities": [
+    15,
+    30,
+    45
+  ],
+  "demand_levels": [
+    0.75,
+    1.0,
+    1.25
+  ],
+  "fixed_route": "Nearest unvisited station cycle from station 0; move toward 50% outside 40\u201360%"
+}
