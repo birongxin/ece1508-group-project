@@ -2,6 +2,10 @@
 
 This local research project compares a truck dispatch PPO policy with no dispatch, uniform random dispatch, a forecast-based greedy rule, and random selection from ranked candidates.
 
+## Deep Q-Network comparison (2026)
+
+See the [DQN experiment](reproduction/dqn/README.md) for training, evaluation and results across three seeds and ten scenarios. On the standard September replay, DQN served 81.23% of requests and PPO served 82.64%.
+
 ## Open and run locally
 
 Open this repository folder in Visual Studio Code. The workspace selects `.venv/bin/python`. Use **Tasks: Run Task** to prepare data, verify the simulator, replay baselines, or run the PPO ablations.
